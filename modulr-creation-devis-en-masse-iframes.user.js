@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Modulr - Création de Devis en Masse
 // @namespace    http://tampermonkey.net/
-// @version      2.0.2
+// @version      2.0.3
 // @description  Création de devis en masse par Fetch dans la session Modulr de chaque utilisateur
 // @author       LTOA Assurances
 // @match        https://courtage.modulr.fr/fr/scripts/clients/clients_card.php*
@@ -55,7 +55,7 @@
 #devis-fetch-overlay .df-global-label{display:flex;align-items:center;gap:5px;white-space:nowrap}
 #devis-fetch-overlay .df-global-label select:disabled{opacity:.45;background:#eef1f4}
 #devis-fetch-overlay .df-actions select{max-width:185px}
-#devis-fetch-overlay>section{height:min(94vh,1050px)!important;gap:9px!important;position:relative;padding:20px 24px!important}
+#devis-fetch-overlay>section{overflow-y:auto!important;height:min(94vh,1050px)!important;gap:9px!important;position:relative;padding:20px 24px!important}
 #devis-fetch-overlay #df-types{flex:0 0 165px;min-height:120px;max-height:165px!important;overflow-y:auto!important;scrollbar-gutter:stable;overscroll-behavior:contain}
 #devis-fetch-overlay .df-table-wrap{min-height:230px;flex:1 1 320px;overflow:auto!important;scrollbar-gutter:stable;overscroll-behavior:contain}
 #devis-fetch-overlay .df-table-wrap table{min-width:950px}
@@ -98,6 +98,15 @@
   global.innerHTML='<strong style="margin-right:9px">Appliquer à tous</strong> <div class="df-global-label"><label for="df-same-status"><input type="checkbox" id="df-same-status"> Même état</label><select id="df-global-status"></select></div> <div class="df-global-label"><label for="df-same-referent"><input type="checkbox" id="df-same-referent"> Même référent</label><select id="df-global-referent"></select></div> <div class="df-global-label"><label for="df-same-binome"><input type="checkbox" id="df-same-binome"> Même binôme</label><select id="df-global-binome"></select></div> <div class="df-global-label"><label for="df-same-company"><input type="checkbox" id="df-same-company"> Même compagnie</label><select id="df-global-company"></select></div>';
   global.classList.add('df-global-settings');
   tableWrap.before(global);
+  // ModulR injecte la date requise et le binôme après le choix du produit GRC.
+  const grcDateLabel=document.createElement('label');
+  grcDateLabel.style.cssText='font-size:13px;font-weight:500;line-height:1.6';
+  grcDateLabel.textContent='Rapatriement (GRC) · Dernière relance ou envoi du devis ';
+  const grcDate=document.createElement('input');
+  grcDate.type='date';grcDate.id='df-grc-contact';grcDateLabel.htmlFor=grcDate.id;
+  grcDateLabel.append(grcDate);
+  grcDateLabel.hidden=true;
+  tableWrap.before(grcDateLabel);
   setOptions($('#df-global-status',modal),[['','Sans changement'],...STATUTS],'');
   setOptions($('#df-global-referent',modal),REFERENTS,'');
   setOptions($('#df-global-binome',modal),BINOMES,'');
@@ -147,7 +156,10 @@
     applyGlobals();
   }
   function renderRows() {
-    $('#df-table',modal).innerHTML = '<thead><tr><th>Produit</th><th>Etat</th><th>Referent</th><th>Binome</th><th>Compagnie</th><th></th></tr></thead><tbody>'+rows.map((r,i)=>'<tr data-i="'+i+'"><td>'+escapeHTML(r.label)+'</td><td><select data-key="status">'+options(STATUTS,r.status)+'</select></td><td><select data-key="referent">'+options(REFERENTS,r.referent)+'</select></td><td><select data-key="binome">'+options(BINOMES,r.binome)+'</select></td><td><select data-key="company">'+options([['','Aucune compagnie'],...COMPANIES],r.company)+'</select></td><td><button data-remove="'+i+'" type="button">Retirer</button></td></tr>').join('')+'</tbody>';
+    grcDateLabel.hidden=!rows.some(row=>row.id==='44');
+    grcDate.required=!grcDateLabel.hidden;
+    if(grcDateLabel.hidden)grcDate.value='';
+    $('#df-table',modal).innerHTML = '<thead><tr><th>Produit</th><th>État</th><th>Référent</th><th>Binôme</th><th>Compagnie</th><th></th></tr></thead><tbody>'+rows.map((r,i)=>'<tr data-i="'+i+'"><td>'+escapeHTML(r.label)+'</td><td><select data-key="status">'+options(STATUTS,r.status)+'</select></td><td><select data-key="referent">'+options(REFERENTS,r.referent)+'</select></td><td><select data-key="binome">'+options(BINOMES,r.binome)+'</select></td><td><select data-key="company">'+options([['','Aucune compagnie'],...COMPANIES],r.company)+'</select></td><td><button data-remove="'+i+'" type="button">Retirer</button></td></tr>').join('')+'</tbody>';
     $('#df-table',modal).querySelectorAll('select[data-key]').forEach(sel=>{
       const index=Number(sel.closest('tr').dataset.i), key=sel.dataset.key;
       const setting=globalSettings.find(s=>s[0]===key);
@@ -193,51 +205,80 @@
     companyCache.set(row.id,companies);
     return companies;
   }
+  const created=new Set();
   async function createOne(row) {
     // Charger une vraie page de creation pour conserver les champs caches et valeurs propres a la session.
     const path='/fr/scripts/estimates/estimates_manage.php?client_id='+encodeURIComponent(clientId)+'&estimate_id=0';
     const page=await fetch(path,{credentials:'same-origin'});
     if(!page.ok)throw Error('Formulaire HTTP '+page.status);
     const doc=new DOMParser().parseFromString(await page.text(),'text/html');
-    const form=Array.from(doc.forms).find(f=>f.querySelector('[name="estimate[product_type_id]"]'));
+    const forms=Array.from(doc.forms).filter(f=>f.querySelector('[name="estimate[product_type_id]"]'));
+    const form=forms.length===1 ? forms[0] : null;
     if(!form)throw Error('Formulaire de creation introuvable (connexion expiree ?)');
     const data=new FormData(form);
     if (new URL(location.href).searchParams.get('id') !== clientId ||
         (data.get('estimate[client_id]') && data.get('estimate[client_id]') !== clientId)) throw Error('Fiche client non confirmée');
-    if (row.binome && String(row.binome)!=='0' && !form.querySelector('[name="estimate[custom_12]"]'))
+    const grc=String(row.id)==='44';
+    if (!grc && row.binome && String(row.binome)!=='0' && !form.querySelector('[name="estimate[custom_12]"]'))
       throw Error('Champ binôme absent du formulaire. Vérifiez le type de devis avant de poursuivre.');
+    if(grc){
+      const iso=String(row.lastContact||'');
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(iso)||!Number.isFinite(Date.parse(iso))||
+         new Date(iso).toISOString().slice(0,10)!==iso)throw Error('Date de dernière relance ou d’envoi à renseigner pour le devis GRC.');
+      if(!BINOMES.some(([code])=>code===String(row.binome||'')))throw Error('Binôme inconnu pour le devis GRC.');
+      const product=form.querySelector('select[name="estimate[product_type_id]"] option[value="44"]');
+      if(!product || !/rapatriement\s*\(GRC\)/i.test(product.textContent))throw Error('Le produit GRC ne correspond plus au formulaire.');
+      // Un devis ne vaut pas confirmation de réception d’une pièce d’identité.
+      data.delete('estimate[custom_52]');
+    }
+    if(!['','0'].includes(String(data.get('estimate[estimate_id]')||'')))throw Error('Ce formulaire concerne un devis existant.');
     const set=(key,val)=>{data.set(key,String(val));};
     set('mcut',data.get('mcut')||'');
     set('action','send');set('estimate[estimate_id]','');set('estimate[client_id]',clientId);
     set('estimate[product_type_id]',row.id);set('selectItemestimate[product_type_id]',row.id);
     set('estimate[status]',row.status);set('selectItemestimate[status]',row.status);
     set('estimate[referent_user_id]',row.referent);set('selectItemestimate[referent_user_id]',row.referent);
-    if(data.has('estimate[custom_12]')){set('estimate[custom_12]',row.binome);set('selectItemestimate[custom_12]',row.binome);}
-    set('estimate[input_date]',today());if(data.has('estimate[custom_14]'))set('estimate[custom_14]',today());
+    if(grc||data.has('estimate[custom_12]')){set('estimate[custom_12]',row.binome||'');set('selectItemestimate[custom_12]',row.binome||'');}
+    set('estimate[input_date]',today());
+    if(grc)set('estimate[custom_14]',row.lastContact.split('-').reverse().join('/'));
+    else if(data.has('estimate[custom_14]'))set('estimate[custom_14]',today());
     data.delete('companies[]'); if(row.company)data.append('companies[]',row.company);
     // La requete observee est urlencoded ; conserver tous les noms de champs repetes.
     const params=new URLSearchParams();
     for(const [k,v] of data.entries()) {if(typeof v!=='string')throw Error('Champ fichier non gere');params.append(k,v);}
     // Le POST observe utilise client_id=0 et estimate_id=0 dans l'URL ; conserver l'action originale si presente.
     const target=new URL(form.getAttribute('action')||'/fr/scripts/estimates/estimates_manage.php?client_id=0&estimate_id=0',page.url);
-    if(target.origin!==location.origin||!target.pathname.endsWith('/estimates_manage.php'))throw Error('Destination de formulaire inattendue');
+    const currentPage=new URL(location.href);
+    if(currentPage.pathname!=='/fr/scripts/clients/clients_card.php'||currentPage.searchParams.getAll('id').length!==1||
+       currentPage.searchParams.get('id')!==clientId)throw Error('La fiche active a changé.');
+    if(target.origin!==location.origin||!['/fr/scripts/estimates/estimates_manage.php','/scripts/estimates/estimates_manage.php'].includes(target.pathname)||
+       target.searchParams.getAll('client_id').some(id=>!['0',clientId].includes(id))||
+       target.searchParams.getAll('estimate_id').some(id=>id!=='0'))throw Error('Destination de formulaire inattendue');
     const response=await fetch(target.href,{method:'POST',credentials:'same-origin',redirect:'follow',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:params});
     if(!response.ok)throw Error('Enregistrement HTTP '+response.status);
     const resultUrl=new URL(response.url,location.href);
-    const match=resultUrl.searchParams.get('open')?.match(/^element_toggle_estimate_(\d+)$/);
+    const match=resultUrl.searchParams.get('open')?.match(/^element_toggle_estimate(?:data)?_([1-9]\d*)$/i);
+    if(resultUrl.origin!==location.origin||resultUrl.pathname!=='/fr/scripts/clients/clients_card.php'||
+       resultUrl.searchParams.getAll('open').length!==1||resultUrl.searchParams.getAll('id').length!==1)
+      throw Error('Retour non reconnu. Vérifiez la fiche avant de reprendre.');
     if(!match)throw Error('Enregistrement non confirme : verifier la fiche client avant toute relance');
     const resultId=match[1];
     if(resultUrl.searchParams.get('id')!==clientId)throw Error('Retour vers mauvais client');
+    if(document.querySelector('tr[data-class_name="EstimateData"][data-entity_id="'+resultId+'"]')||created.has(resultId))
+      throw Error('Le devis renvoyé existe déjà. Vérifiez la fiche avant de reprendre.');
+    created.add(resultId);
     return resultId;
   }
   $('#df-search',modal).oninput=renderTypes;
   $('#df-close',modal).onclick=()=>{if(!busy)modal.style.display='none';};
 
   $('#df-run',modal).onclick=async()=>{
+    if(run.disabled)return;
     if(busy||!rows.length)return alert('Sélectionne au moins un type de devis.');
+    if(!grcDateLabel.hidden&&!grcDate.reportValidity())return;
     if(!confirm('Cette création groupée ne déclenche pas la tâche automatique liée au changement d’état.\n\nCréer '+rows.length+' nouveau(x) devis pour ce client ?'))return;
     busy=true;stop=false;
-    const copy=rows.map(x=>({...x}));
+    const copy=rows.map(x=>({...x,lastContact:x.id==='44'?grcDate.value:''}));
     let success=0, failed=false;
     run.disabled=true;
     updateProgress(0,copy.length,'Création en cours','Préparation du premier devis…');
@@ -259,12 +300,12 @@
         }
       }
     } finally {
-      busy=false;run.disabled=false;
+      busy=false;run.disabled=failed||stop;
       const complete=!failed&&!stop&&success===copy.length;
       updateProgress(success,copy.length,complete?'Tous les devis sont créés':failed?'Vérification nécessaire':'Création interrompue',complete?'Actualisation de la fiche client…':'Vérifie les devis dans Modulr avant toute relance.');
       log('Terminé : '+success+'/'+copy.length+' devis confirmés.');
       if(complete) location.reload();
-      else { log('Tu peux fermer avec la croix, puis vérifier la fiche client.'); }
+      else { log('Rechargez la fiche avant un nouveau lot et retirez les devis déjà créés.'); }
     }
   };
   renderTypes();
