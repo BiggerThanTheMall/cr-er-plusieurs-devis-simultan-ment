@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Modulr - Création de Devis en Masse
 // @namespace    http://tampermonkey.net/
-// @version      2.0.3
+// @version      2.0.4
 // @description  Création de devis en masse par Fetch dans la session Modulr de chaque utilisateur
 // @author       LTOA Assurances
 // @match        https://courtage.modulr.fr/fr/scripts/clients/clients_card.php*
@@ -72,6 +72,17 @@
 #devis-fetch-overlay #df-close:hover{background:#edf3f7}
 #devis-fetch-overlay .df-actions{flex-shrink:0}
 #devis-fetch-overlay .df-progress{flex-shrink:0}
+#devis-fetch-overlay .df-global-label select.has_ms:has(+.ms-parent),
+#devis-fetch-overlay .df-table-wrap select.has_ms:has(+.ms-parent){display:none!important}
+#devis-fetch-overlay .df-global-label .ms-parent{width:100%!important;max-width:100%}
+#devis-fetch-overlay label[for="df-grc-contact"][hidden],#devis-fetch-overlay #df-log:empty{display:none!important}
+#devis-fetch-overlay label[for="df-grc-contact"]:not([hidden]){display:flex!important;gap:12px;align-items:center;flex-wrap:wrap}
+#devis-fetch-overlay input#df-grc-contact{max-width:200px;min-width:145px}
+#devis-fetch-overlay #df-run{margin-inline-start:auto}
+#devis-fetch-overlay .df-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#devis-fetch-overlay .df-footer .df-actions{margin:0!important}
+#devis-fetch-overlay #df-run:disabled{opacity:.6;cursor:default}
+#devis-fetch-overlay #df-types label{min-height:26px;box-sizing:border-box;padding:4px 8px}
 @media(max-width:850px){#devis-fetch-overlay .df-global-settings{grid-template-columns:repeat(2,minmax(0,1fr))}#devis-fetch-overlay>section{padding:14px!important}}
 
 
@@ -129,10 +140,14 @@
   $('#df-confirm',modal).closest('div').remove();
   const run=$('#df-run',modal), halt=$('#df-stop',modal), close=$('#df-close',modal);
   const actions=document.createElement('div');actions.className='df-actions';run.before(actions);actions.append(run);
+  const footer=document.createElement('div');footer.className='df-footer';
+  actions.before(footer);footer.append(addBar,actions);
+  const titleOfRun=()=>{run.textContent=rows.length===1?'Créer le devis':rows.length?'Créer les '+rows.length+' devis':'Créer les devis';};
+  titleOfRun();run.disabled=true;
   halt.remove();header.append(close);close.textContent='×';close.title='Fermer';close.setAttribute('aria-label','Fermer la fenêtre');
   const progress=document.createElement('div');progress.className='df-progress';progress.style.display='none';
   progress.innerHTML='<div class="df-progress-title"><span id="df-progress-state">Préparation...</span><span id="df-progress-count">0/0</span></div><div class="df-progress-track"><div id="df-progress-fill"></div></div><div id="df-progress-detail" style="font-size:12px;color:#64748b">Initialisation</div>';
-  actions.after(progress);
+  footer.after(progress);
   function updateProgress(done,total,message,detail) {
     progress.style.display='block';
     $('#df-progress-count',modal).textContent=done+'/'+total;
@@ -157,7 +172,10 @@
   }
   function renderRows() {
     grcDateLabel.hidden=!rows.some(row=>row.id==='44');
+    grcDate.disabled=grcDateLabel.hidden;
     grcDate.required=!grcDateLabel.hidden;
+    titleOfRun();
+    run.disabled=busy||!rows.length||run.dataset.checkNeeded==='true';
     if(grcDateLabel.hidden)grcDate.value='';
     $('#df-table',modal).innerHTML = '<thead><tr><th>Produit</th><th>État</th><th>Référent</th><th>Binôme</th><th>Compagnie</th><th></th></tr></thead><tbody>'+rows.map((r,i)=>'<tr data-i="'+i+'"><td>'+escapeHTML(r.label)+'</td><td><select data-key="status">'+options(STATUTS,r.status)+'</select></td><td><select data-key="referent">'+options(REFERENTS,r.referent)+'</select></td><td><select data-key="binome">'+options(BINOMES,r.binome)+'</select></td><td><select data-key="company">'+options([['','Aucune compagnie'],...COMPANIES],r.company)+'</select></td><td><button data-remove="'+i+'" type="button">Retirer</button></td></tr>').join('')+'</tbody>';
     $('#df-table',modal).querySelectorAll('select[data-key]').forEach(sel=>{
@@ -276,7 +294,9 @@
     if(run.disabled)return;
     if(busy||!rows.length)return alert('Sélectionne au moins un type de devis.');
     if(!grcDateLabel.hidden&&!grcDate.reportValidity())return;
-    if(!confirm('Cette création groupée ne déclenche pas la tâche automatique liée au changement d’état.\n\nCréer '+rows.length+' nouveau(x) devis pour ce client ?'))return;
+    if(!confirm('Créer '+rows.length+' devis sur la fiche n° '+clientId+' ?\n\n'+
+      rows.map(row=>row.label+' · '+(REFERENTS.find(([id])=>id===row.referent)?.[1]||'Aucun référent')).join('\n')+
+      '\n\nAucune tâche automatique ne sera créée avec ce lot.'))return;
     busy=true;stop=false;
     const copy=rows.map(x=>({...x,lastContact:x.id==='44'?grcDate.value:''}));
     let success=0, failed=false;
@@ -300,7 +320,9 @@
         }
       }
     } finally {
-      busy=false;run.disabled=failed||stop;
+      busy=false;
+      run.dataset.checkNeeded=String(failed||stop);
+      run.disabled=failed||stop||!rows.length;
       const complete=!failed&&!stop&&success===copy.length;
       updateProgress(success,copy.length,complete?'Tous les devis sont créés':failed?'Vérification nécessaire':'Création interrompue',complete?'Actualisation de la fiche client…':'Vérifie les devis dans Modulr avant toute relance.');
       log('Terminé : '+success+'/'+copy.length+' devis confirmés.');
