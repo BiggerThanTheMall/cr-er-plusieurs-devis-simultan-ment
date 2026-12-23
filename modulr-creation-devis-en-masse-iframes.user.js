@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Modulr - Création de Devis en Masse
 // @namespace    http://tampermonkey.net/
-// @version      2.0.1
+// @version      2.0.2
 // @description  Création de devis en masse par Fetch dans la session Modulr de chaque utilisateur
 // @author       LTOA Assurances
 // @match        https://courtage.modulr.fr/fr/scripts/clients/clients_card.php*
@@ -25,7 +25,10 @@
   const options = (list, v='') => list.map(([id,label]) => '<option value="'+escapeHTML(id)+'"'+(String(id)===String(v)?' selected':'')+'>'+escapeHTML(label)+'</option>').join('');
   const style=document.createElement('style');
   style.textContent=`
-#devis-fetch-overlay{backdrop-filter:blur(2px)}
+#devis-fetch-overlay{font-family:inherit!important}
+#devis-fetch-overlay>section{max-width:96vw;max-height:94vh;background:var(--mdr-color-surface,#fff)!important;color:var(--mdr-color-text,#131f2e)!important;border-radius:var(--mdr-radius-lg,12px)!important}
+#devis-fetch-overlay :is(button,input:not([type=checkbox]),select){font-family:inherit;font-size:13px;min-height:var(--button-height,33px);border-radius:var(--mdr-radius-sm,6px)!important;padding:5px 10px!important}
+#devis-fetch-overlay #df-run:not(:disabled){background:var(--mdr-color-primary,#688396);border-color:var(--mdr-color-primary,#688396);color:var(--mdr-color-on-primary,#fff)}
 #devis-fetch-overlay>section{box-sizing:border-box;display:flex;flex-direction:column;gap:12px!important;width:min(1250px,96vw)!important;height:min(90vh,950px)!important;padding:24px!important;border-radius:14px!important;box-shadow:0 22px 70px #0004;overflow:hidden!important}
 #devis-fetch-overlay h2{margin:0 0 5px;font-size:22px;font-weight:650;color:#173b55}
 #devis-fetch-overlay p{margin:0;color:#64748b}
@@ -199,14 +202,18 @@
     const form=Array.from(doc.forms).find(f=>f.querySelector('[name="estimate[product_type_id]"]'));
     if(!form)throw Error('Formulaire de creation introuvable (connexion expiree ?)');
     const data=new FormData(form);
+    if (new URL(location.href).searchParams.get('id') !== clientId ||
+        (data.get('estimate[client_id]') && data.get('estimate[client_id]') !== clientId)) throw Error('Fiche client non confirmée');
+    if (row.binome && String(row.binome)!=='0' && !form.querySelector('[name="estimate[custom_12]"]'))
+      throw Error('Champ binôme absent du formulaire. Vérifiez le type de devis avant de poursuivre.');
     const set=(key,val)=>{data.set(key,String(val));};
     set('mcut',data.get('mcut')||'');
     set('action','send');set('estimate[estimate_id]','');set('estimate[client_id]',clientId);
     set('estimate[product_type_id]',row.id);set('selectItemestimate[product_type_id]',row.id);
     set('estimate[status]',row.status);set('selectItemestimate[status]',row.status);
     set('estimate[referent_user_id]',row.referent);set('selectItemestimate[referent_user_id]',row.referent);
-    set('estimate[custom_12]',row.binome);set('selectItemestimate[custom_12]',row.binome);
-    set('estimate[input_date]',today());set('estimate[custom_14]',today());
+    if(data.has('estimate[custom_12]')){set('estimate[custom_12]',row.binome);set('selectItemestimate[custom_12]',row.binome);}
+    set('estimate[input_date]',today());if(data.has('estimate[custom_14]'))set('estimate[custom_14]',today());
     data.delete('companies[]'); if(row.company)data.append('companies[]',row.company);
     // La requete observee est urlencoded ; conserver tous les noms de champs repetes.
     const params=new URLSearchParams();
@@ -228,7 +235,7 @@
 
   $('#df-run',modal).onclick=async()=>{
     if(busy||!rows.length)return alert('Sélectionne au moins un type de devis.');
-    if(!confirm('Créer '+rows.length+' nouveau(x) devis pour ce client ?'))return;
+    if(!confirm('Cette création groupée ne déclenche pas la tâche automatique liée au changement d’état.\n\nCréer '+rows.length+' nouveau(x) devis pour ce client ?'))return;
     busy=true;stop=false;
     const copy=rows.map(x=>({...x}));
     let success=0, failed=false;
@@ -269,9 +276,8 @@
     button.textContent='++';
     button.title='Créer plusieurs devis';
     button.setAttribute('aria-label','Créer plusieurs devis');
-    button.style.cssText='display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin:0 6px 0 0;padding:0;border:0;border-radius:4px;background:#2f6f95;color:#fff;font-weight:700;font-size:15px;line-height:1;cursor:pointer;vertical-align:middle';
-    button.addEventListener('mouseenter',()=>button.style.background='#255a79');
-    button.addEventListener('mouseleave',()=>button.style.background='#2f6f95');
+    button.className='ui_button';
+    button.style.cssText='min-height:var(--button-height,33px);margin-inline-end:6px;vertical-align:middle;font-weight:600';
     button.onclick=()=>{modal.style.display='flex';};
     const findTarget=()=>{
       const block=document.querySelector('.entity_info_block_1');
@@ -287,9 +293,13 @@
       target.parentElement.insertBefore(button,target);
       return true;
     };
-    if(attach())return;
-    let tries=0;
-    const timer=setInterval(()=>{if(attach()||++tries>=30)clearInterval(timer);},500);
+    let refresh;
+    new MutationObserver(()=>{
+      if(button.isConnected || document.getElementById(button.id)) return;
+      clearTimeout(refresh);
+      refresh=setTimeout(()=>{if(!document.getElementById(button.id))attach();},100);
+    }).observe(document.body,{childList:true,subtree:true});
+    attach();
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
 })();
